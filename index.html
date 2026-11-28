@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>大南学園　九九検定（練習）鬼ver</title>
+<style>
+:root{--navy:#142746;--gold:#d7ad4b;--bg:#f3f6fb;--ink:#17243a}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);font-family:"Yu Gothic",Meiryo,sans-serif;color:var(--ink);display:flex;justify-content:center;min-height:100vh;padding:22px}
+.app{width:min(760px,100%);background:white;border-radius:24px;box-shadow:0 12px 38px #14274618;overflow:hidden}
+header{background:var(--navy);color:white;text-align:center;padding:24px 18px;border-bottom:5px solid var(--gold)}
+header h1{font-size:clamp(23px,4vw,32px);margin:0 0 8px;letter-spacing:.06em}header p{margin:0;color:#f5e8c4;font-size:clamp(15px,2.5vw,18px)}
+main{padding:clamp(20px,5vw,42px);text-align:center}
+.intro{font-size:clamp(18px,3vw,23px);line-height:1.7;font-weight:700;margin:8px auto 26px}
+button{border:0;border-radius:14px;padding:15px 30px;font-size:20px;font-weight:700;cursor:pointer;background:var(--navy);color:white;box-shadow:0 4px 0 #0b1830}
+button:active{transform:translateY(2px);box-shadow:0 2px 0 #0b1830}button:disabled{opacity:.5;cursor:default}
+#start{background:var(--gold);color:#18243a;box-shadow:0 4px 0 #a77d24}
+.hidden{display:none!important}.count{font-size:clamp(72px,15vw,110px);font-weight:800;color:var(--gold);line-height:1.2}
+.progress{height:10px;background:#e8edf4;border-radius:10px;margin:8px 0 22px;overflow:hidden}.bar{height:100%;background:var(--gold);width:0;transition:width .2s}
+.meta{display:flex;justify-content:space-between;font-weight:700;color:#65738a;font-size:16px}
+.question{font-size:clamp(56px,12vw,90px);font-weight:800;letter-spacing:.04em;margin:24px 0 10px;color:var(--navy)}
+.status{min-height:62px;font-size:clamp(24px,5vw,34px);font-weight:800;margin:14px 0}
+.status.good{color:#16834a}.status.bad{color:#d04444}.status.wait{color:#68758a}
+.hint{font-size:16px;color:#68758a;min-height:26px}
+.result{font-size:clamp(28px,6vw,42px);font-weight:800;color:var(--navy);margin:20px 0}
+.encourage{font-size:22px;line-height:1.7;margin:18px auto 26px}
+.small{font-size:13px;color:#7a8798;line-height:1.7;margin-top:22px}
+#retry{margin-top:12px}
+@media(max-width:480px){body{padding:8px}.app{border-radius:16px}header{padding:20px 12px}}
+</style>
+</head>
+<body>
+<div class="app">
+<header><h1>大南学園　九九検定（練習）鬼ver</h1><p>声に出してチャレンジ！</p></header>
+<main>
+<section id="intro">
+<div class="intro">九九をランダムに２０問出題します。<br>声に出して答えよう！</div>
+<button id="start">スタート</button>
+<div class="small">マイクの使用を許可してから始めてください。<br>Chrome または Edge での利用をおすすめします。</div>
+</section>
+<section id="countdown" class="hidden"><div class="count" id="countNum">3</div><div class="hint">準備してね！</div></section>
+<section id="quiz" class="hidden">
+<div class="meta"><span id="qNum">第１問 / ２０問</span><span id="score">正解 ０問</span></div>
+<div class="progress"><div class="bar" id="bar"></div></div>
+<div class="question" id="question">６ × ７</div>
+<div class="status wait" id="status">声に出して答えてね</div>
+<div class="hint" id="hint">答えを認識すると自動で次の問題に進みます</div>
+</section>
+<section id="finish" class="hidden">
+<div class="result" id="resultTitle"></div><div class="encourage" id="resultMessage"></div>
+<button id="retry">もう一度チャレンジ</button>
+</section>
+</main>
+</div>
+<script>
+(() => {
+ const $ = id => document.getElementById(id);
+ const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+ let recognition = null, questions = [], index = 0, score = 0;
+ let answered = false, runToken = 0, timeoutId = null, nextId = null;
+
+ function tone(freq, duration, delay=0) {
+   try {
+     const ctx = new (window.AudioContext || window.webkitAudioContext)();
+     const osc = ctx.createOscillator(), gain = ctx.createGain();
+     osc.type='sine'; osc.frequency.value=freq;
+     gain.gain.setValueAtTime(.0001,ctx.currentTime+delay);
+     gain.gain.exponentialRampToValueAtTime(.2,ctx.currentTime+delay+.025);
+     gain.gain.exponentialRampToValueAtTime(.0001,ctx.currentTime+delay+duration);
+     osc.connect(gain); gain.connect(ctx.destination);
+     osc.start(ctx.currentTime+delay); osc.stop(ctx.currentTime+delay+duration+.03);
+     osc.onended=()=>ctx.close();
+   } catch(e) {}
+ }
+ function correctSound(){tone(880,.2);tone(1175,.28,.19)}
+ function wrongSound(){tone(260,.24)}
+
+ function makeQuestions(){
+   const out=[];
+   for(let i=0;i<20;i++){
+     const r=Math.random()*100;
+     const pool=r<70?[6,7,8]:r<98?[3,4,9]:[2];
+     const a=pool[Math.floor(Math.random()*pool.length)];
+     const b=2+Math.floor(Math.random()*8);
+     out.push({a,b,answer:a*b});
+   }
+   return out;
+ }
+
+ // 九九の答え（2～81）の数字表記・漢数字・読み方を照合
+ const forms = new Map();
+ const readings = {
+   0:['れい','ぜろ'],1:['いち'],2:['に'],3:['さん'],4:['よん','し'],
+   5:['ご'],6:['ろく'],7:['なな','しち'],8:['はち'],9:['きゅう','く']
+ };
+ const kanji=['零','一','二','三','四','五','六','七','八','九'];
+ function add(n, list){ list.forEach(x=>forms.set(x,n)); }
+ for(let n=0;n<=9;n++) add(n,[String(n),kanji[n],...readings[n]]);
+ for(let n=10;n<=19;n++){
+   const u=n%10, list=['じゅう'+(u?readings[u][0]:''),'十'+(u?kanji[u]:'')];
+   if(u===4)list.push('じゅうし'); if(u===7)list.push('じゅうしち'); if(u===9)list.push('じゅうく');
+   add(n,list);
+ }
+ for(let t=2;t<=8;t++) for(let u=0;u<=9;u++){
+   const n=t*10+u, list=[];
+   for(const tr of readings[t]) for(const ur of (u?readings[u]:[''])) list.push(tr+'じゅう'+ur);
+   list.push(kanji[t]+'十'+(u?kanji[u]:''));
+   add(n,list);
+ }
+ function normalize(s){
+   return String(s).toLowerCase().replace(/[、。,.！!？?\s　「」『』"'']/g,'');
+ }
+ function parseAnswer(transcript){
+   let s=normalize(transcript);
+   s=s.replace(/こたえは|こたえ|答えは|答え|です|だよ|になります|がせいかい|せいかい/g,'');
+   if(!s)return null;
+   // SpeechRecognitionが数字で返した場合
+   const nums=s.match(/\d{1,2}/g);
+   if(nums){const n=Number(nums[nums.length-1]);if(n>=0&&n<=81)return n;}
+   // 漢数字・ひらがな。長い数詞から優先して照合
+   const keys=[...forms.keys()].sort((a,b)=>b.length-a.length);
+   for(const k of keys) if(s===k || s.endsWith(k)) return forms.get(k);
+   return null;
+ }
+ function clearTimers(){
+   if(timeoutId){clearTimeout(timeoutId);timeoutId=null;}
+   if(nextId){clearTimeout(nextId);nextId=null;}
+ }
+ function stopRecognition(){
+   if(recognition){
+     const old=recognition; recognition=null;
+     old.onresult=null; old.onerror=null; old.onend=null;
+     try{old.stop();}catch(e){}
+   }
+ }
+ function advanceAfter(ms, token){
+   if(nextId)clearTimeout(nextId);
+   nextId=setTimeout(()=>{
+     if(token!==runToken)return;
+     index++;
+     showQuestion();
+   },ms);
+ }
+ function judge(isCorrect, token){
+   if(answered || token!==runToken)return;
+   answered=true;
+   if(timeoutId){clearTimeout(timeoutId);timeoutId=null;}
+   stopRecognition();
+   if(isCorrect){
+     score++; $('status').textContent='○ 正解！';
+     $('status').className='status good'; $('hint').textContent='ピンポン♪';
+     $('score').textContent='正解 '+score+'問'; correctSound();
+     advanceAfter(0,token); // 正解はすぐ次へ
+   } else {
+     $('status').textContent='× ちがうよ';
+     $('status').className='status bad'; $('hint').textContent='３秒後に次の問題へ';
+     $('score').textContent='正解 '+score+'問'; wrongSound();
+     advanceAfter(3000,token);
+   }
+ }
+ function startListening(token){
+   if(!SpeechRecognition){
+     $('status').textContent='音声認識に対応していません';
+     $('hint').textContent='Chrome または Edge で開いてください';return;
+   }
+   const rec=new SpeechRecognition(); recognition=rec;
+   rec.lang='ja-JP'; rec.continuous=false; rec.interimResults=true; rec.maxAlternatives=5;
+   rec.onresult=e=>{
+     if(token!==runToken || answered || recognition!==rec)return;
+     const expected=questions[index].answer;
+     let finalValue=null, gotFinal=false;
+     for(let i=e.resultIndex;i<e.results.length;i++){
+       const result=e.results[i];
+       for(let j=0;j<result.length;j++){
+         const value=parseAnswer(result[j].transcript);
+         if(value===null)continue;
+         // 発話途中でも正解と一致したら即時に正解。誤答は確定結果まで待つ。
+         if(value===expected){judge(true,token);return;}
+         if(result.isFinal){finalValue=value;gotFinal=true;}
+       }
+     }
+     if(gotFinal && finalValue!==null) judge(false,token);
+   };
+   rec.onerror=e=>{
+     if(token!==runToken || answered)return;
+     if(e.error==='not-allowed'||e.error==='service-not-allowed'){
+       $('status').textContent='マイクの許可が必要です';
+       $('hint').textContent='ブラウザのサイト設定でマイクを許可してください';
+     }
+   };
+   rec.onend=()=>{
+     if(recognition===rec) recognition=null;
+   };
+   try{rec.start();}
+   catch(e){
+     $('status').textContent='マイクを開始できませんでした';
+     $('hint').textContent='ページを再読み込みして、マイクの許可を確認してください';
+   }
+   // 7秒間答えが認識されなければ無回答。そこから3秒後に次問へ。
+   timeoutId=setTimeout(()=>{
+     if(token!==runToken || answered)return;
+     answered=true; stopRecognition();
+     $('status').textContent='時間切れ';
+     $('status').className='status bad';
+     $('hint').textContent='３秒後に次の問題へ';
+     advanceAfter(3000,token);
+   },7000);
+ }
+ function showQuestion(){
+   clearTimers(); stopRecognition();
+   if(index>=questions.length){finish();return;}
+   answered=false;
+   const q=questions[index];
+   $('qNum').textContent=`第${index+1}問 / ２０問`;
+   $('bar').style.width=(index/20*100)+'%';
+   $('question').textContent=`${q.a} × ${q.b}`;
+   $('status').textContent='声に出して答えてね';
+   $('status').className='status wait';
+   $('hint').textContent='答えを認識すると判定します';
+   startListening(runToken);
+ }
+ function finish(){
+   clearTimers();stopRecognition();
+   $('quiz').classList.add('hidden');$('finish').classList.remove('hidden');
+   $('bar').style.width='100%';
+   if(score===20){
+     $('resultTitle').textContent='花丸！ 合格！';
+     $('resultMessage').textContent='すばらしい！ ２０問ぜんぶ正解です！';
+     correctSound();correctSound();
+   }else{
+     $('resultTitle').textContent=`２０問中 ${score}問 正解`;
+     $('resultMessage').textContent='よくがんばったね！ まちがえた問題を練習して、またチャレンジしよう！';
+   }
+ }
+ function begin(){
+   if(!SpeechRecognition){alert('音声認識に対応したChromeまたはEdgeで開いてください。');return;}
+   runToken++; clearTimers(); stopRecognition();
+   score=0;index=0;questions=makeQuestions();
+   $('score').textContent='正解 ０問';
+   $('intro').classList.add('hidden');$('finish').classList.add('hidden');
+   $('countdown').classList.remove('hidden');
+   let n=3;$('countNum').textContent=n;
+   const t=setInterval(()=>{
+     n--;
+     if(n>0)$('countNum').textContent=n;
+     else{
+       clearInterval(t);$('countdown').classList.add('hidden');
+       $('quiz').classList.remove('hidden');showQuestion();
+     }
+   },1000);
+ }
+ $('start').addEventListener('click',begin);
+ $('retry').addEventListener('click',()=>{
+   $('finish').classList.add('hidden');$('intro').classList.remove('hidden');
+ });
+})();
+</script>
+</body>
+</html>
